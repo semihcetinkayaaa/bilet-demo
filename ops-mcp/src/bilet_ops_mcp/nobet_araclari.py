@@ -85,6 +85,12 @@ async def nobetci_kim(zaman: str = "") -> str:
     else:
         parts.append(f"{ne_zaman} {d['team']['name']} ekibinin birincil nöbetçisi YOK.")
     parts.append(f"Yedek nöbetçi {_kisi(y)}." if y else "Yedek nöbetçi yok.")
+    lider = d.get("leader")
+    if lider:
+        tel = "" if lider.get("phone") else " (telefonu kayıtlı değil)"
+        parts.append(f"Takım lideri {lider['name']}{tel}; nöbetçilere ulaşılamazsa o aranır.")
+    else:
+        parts.append("Takım lideri atanmamış.")
     if d.get("call_name"):
         if not p or p["person"]["name"] != d["call_name"]:
             parts.append(f"Alarm olursa {d['call_name']} aranır.")
