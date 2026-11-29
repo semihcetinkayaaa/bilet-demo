@@ -41,7 +41,8 @@ mcp = MCPServer(
         "Etkinlikler: yaklasan_etkinlikler, etkinlik_doluluk, tukenen_biletler. "
         "Üyeler: uyelik_ozeti, giris_durumu. "
         "Sunucu: sistem_sagligi, servis_durumu, disk_tahmini. "
-        "Hatalar: son_hatalar, api_performansi, aktif_alarmlar."
+        "Hatalar: son_hatalar, api_performansi, aktif_alarmlar. "
+        "Nöbet (Purpleline): nobetci_kim, nobet_takvimi, nobet_bosluklari."
     ),
     version="1.0.0",
 )
@@ -367,7 +368,7 @@ async def aktif_alarmlar() -> str:
 
 # Ek araçlar (satış detayları, sipariş operasyonu, servisler, hatalar/loglar, girişler).
 # Yukarıdaki yardımcılar tanımlandıktan sonra yüklenir; içe aktarılınca araçlar mcp'ye kaydolur.
-from bilet_ops_mcp import ek_araclar  # noqa: E402, F401
+from bilet_ops_mcp import ek_araclar, nobet_araclari  # noqa: E402, F401
 
 # --------------------------------------------------------------------------- HTTP uygulaması
 

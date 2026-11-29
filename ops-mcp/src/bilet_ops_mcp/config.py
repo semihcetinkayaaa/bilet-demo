@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     grafana_url: str = ""
     grafana_token: str = ""  # Grafana'da Viewer rolünde service account token'ı
     backend_url: str = "https://bilet-api.semihcetinkaya.tech"
+    # Nöbet bilgisi: Purpleline entegrasyon API'si ve ekibe özel, sadece okuma yetkili anahtar (pl_...)
+    purpleline_url: str = "https://purpleline-api.semihcetinkaya.tech"
+    purpleline_token: str = ""
 
     # Host başlığı kontrolü (DNS rebinding koruması); virgülle ayrılmış
     allowed_hosts: str = "ops-mcp.semihcetinkaya.tech,localhost:*,127.0.0.1:*"

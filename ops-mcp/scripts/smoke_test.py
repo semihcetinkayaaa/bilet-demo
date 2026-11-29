@@ -42,6 +42,9 @@ CALLS = [
     ("son_hatalar", {"dakika": 60}),
     ("api_performansi", {"dakika": 60}),
     ("giris_durumu", {"saat": 24}),
+    ("nobetci_kim", {}),
+    ("nobet_takvimi", {"gun": 7}),
+    ("nobet_bosluklari", {"gun": 7}),
 ]
 
 
