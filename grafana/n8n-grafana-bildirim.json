@@ -49,11 +49,11 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        780,
+        480,
         100
       ],
       "parameters": {
-        "jsCode": "// Hangi alarmlarda telefonla aranacağına karar verir ve ElevenLabs arama isteğini hazırlar.\n// ====== AYARLAR: değerleri n8n içinde doldurun (bu dosyayı gerçek değerlerle git'e göndermeyin) ======\nconst AYAR = {\n  agentId: 'AGENT_ID_BURAYA',                  // ElevenLabs → agent ayarları (agent_...)\n  telefonNumarasiId: 'PHONE_NUMBER_ID_BURAYA', // ElevenLabs → Phone Numbers → numara kimliği (phnum_...)\n  // Kimin aranacağını Purpleline söyler (o anki nöbetçi). Purpleline'a ulaşılamazsa ya da o an\n  // nöbetçi yoksa aşağıdaki YEDEK numara aranır; alarm hiçbir zaman sahipsiz kalmaz.\n  yedekNumara: '+90XXXXXXXXXX',                 // yedek: aranacak cep telefonu, +90 ile başlayan\n  yedekAd: 'ADINIZ',                            // yedek kişinin adı (agent bu adla selamlar)\n  hat: 'twilio',                                // numara Twilio'dan ise 'twilio', SIP trunk ise 'sip'\n  arananOnemler: ['kritik'],                    // 'uyari' eklenirse uyarılarda da arar\n  ayniAlarmTekrarDk: 60,                        // aynı alarm için en erken kaç dakika sonra tekrar aransın\n};\n// ======================================================================================================\n\nconst store = $getWorkflowStaticData('global');  // sadece aktif (production) çalışmalarda kalıcıdır\nstore.sonArama = store.sonArama ?? {};\nconst now = Date.now();\n\nconst adaylar = $('Mesajı hazırla').all().map((i) => i.json)\n  .filter((a) => a.durum === 'tetiklendi' && AYAR.arananOnemler.includes(a.onem))\n  .filter((a) => !(store.sonArama[a.alarm] && now - store.sonArama[a.alarm] < AYAR.ayniAlarmTekrarDk * 60000));\n\n// Aynı alarm tek mesajda birden çok kez gelebilir: alarm adına göre tekilleştir\nconst alarmlar = [...new Map(adaylar.map((a) => [a.alarm, a])).values()];\nif (alarmlar.length === 0) return [];  // aranacak bir şey yok, akış burada biter\n\nfor (const a of alarmlar) store.sonArama[a.alarm] = now;\nfor (const [k, t] of Object.entries(store.sonArama)) if (now - t > 24 * 3600000) delete store.sonArama[k];\n\n// Telefonda okunacak metin: emoji ve bağlantıları çıkar\nconst temizle = (s) => String(s ?? '')\n  .replace(/[\\u{1F000}-\\u{1FAFF}\\u{2600}-\\u{27BF}\\u{FE0F}]/gu, '')\n  .replace(/https?:\\/\\/\\S+/g, '')\n  .replace(/\\s+/g, ' ').trim();\nconst saat = (iso) => new Date(iso).toLocaleString('tr-TR', {\n  timeZone: 'Europe/Istanbul', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit',\n});\n\n// Arama sırası: birincil nöbetçi -> yedek nöbetçi -> takım lideri (hepsi Purpleline'dan) -> sabit yedek numara.\n// Biri açmazsa, telesekretere düşerse ya da \"yedeği ara\" derse sıradaki aranır.\nlet nobet = {};\ntry { nobet = $('Nöbetçiyi al (Purpleline)').first().json ?? {}; } catch (e) {}\n// Sadece gerçek telefon numarası (E.164: + ve 8-15 rakam); doldurulmamış '+90XXXXXXXXXX' gibi değerler alınmaz\nconst tel = (x) => (typeof x === 'string' && /^\\+[1-9]\\d{7,14}$/.test(x.replace(/\\s/g, '')) ? x.replace(/\\s/g, '') : null);\nconst ilkAd = (s) => String(s || '').split(' ')[0];\nconst liste = [];\nconst ekle = (ad, numara, rol, tamAd) => { if (numara && !liste.some((k) => k.numara === numara)) liste.push({ ad, numara, rol, tam_ad: tamAd || ad }); };\nif (!nobet.error) {\n  ekle(ilkAd(nobet.primary?.person?.name), tel(nobet.primary?.person?.phone), 'birincil nöbetçi', nobet.primary?.person?.name);\n  ekle(ilkAd(nobet.secondary?.person?.name), tel(nobet.secondary?.person?.phone), 'yedek nöbetçi', nobet.secondary?.person?.name);\n  ekle(ilkAd(nobet.leader?.name), tel(nobet.leader?.phone), 'takım lideri', nobet.leader?.name);\n}\nekle(AYAR.yedekAd, tel(AYAR.yedekNumara), 'sabit yedek');\nif (liste.length === 0) throw new Error('Aranacak kimse yok: Purpleline\\'da telefonlu nöbetçi yok ve AYAR.yedekNumara doldurulmamış.');\nconst purplelineOk = liste.length > 0 && liste[0].rol !== 'sabit yedek';\nconst aranacak = liste[0].numara;\nconst ad = liste[0].ad || AYAR.yedekAd;\n\nconst ilk = alarmlar[0];\nconst istek = {\n  agent_id: AYAR.agentId,\n  agent_phone_number_id: AYAR.telefonNumarasiId,\n  to_number: aranacak,\n  conversation_initiation_client_data: {\n    dynamic_variables: {\n      kullanici_adi: ad,\n      alarm_adi: alarmlar.length === 1 ? ilk.alarm : `${ilk.alarm} ve ${alarmlar.length - 1} alarm daha`,\n      alarm_zamani: saat(ilk.zaman),\n      alarm_detayi: alarmlar.map((a) => `${a.alarm}: ${temizle(a.ozet)} ${temizle(a.aciklama)}`.trim())\n        .join(' | ').slice(0, 1500),\n      onem_seviyesi: ilk.onem,\n    },\n  },\n};\nconst url = AYAR.hat === 'sip'\n  ? 'https://api.elevenlabs.io/v1/convai/sip-trunk/outbound-call'\n  : 'https://api.elevenlabs.io/v1/convai/twilio/outbound-call';\n\n// nobet_kaynagi: n8n'in çalışma geçmişinde kimin neden arandığı görünsün (numara yazılmaz)\nconst kaynak = purplelineOk ? `purpleline: ${nobet.call_name}` : (nobet.error ? 'yedek (Purpleline hatası)' : 'yedek (o an nöbetçi yok)');\nreturn [{ json: { url, istek, alarmlar: alarmlar.map((a) => a.alarm), nobet_kaynagi: kaynak,\n  liste, sira: 0, kisi: liste[0],\n  // Purpleline alarm geçmişi kaydı (aynı n8n çalışması tekrar gönderirse tek kayıt kalır)\n  alarm_kaydi: {\n    external_id: `n8n-${$execution.id}`,\n    name: istek.conversation_initiation_client_data.dynamic_variables.alarm_adi,\n    severity: ilk.onem || 'kritik',\n    summary: istek.conversation_initiation_client_data.dynamic_variables.alarm_detayi,\n    started_at: ilk.zaman,\n  } } }];\n"
+        "jsCode": "// Hangi alarmlarda telefonla aranacağına karar verir ve ElevenLabs arama isteğini hazırlar.\n// ====== AYARLAR: değerleri n8n içinde doldurun (bu dosyayı gerçek değerlerle git'e göndermeyin) ======\nconst AYAR = {\n  agentId: 'AGENT_ID_BURAYA',                  // ElevenLabs → agent ayarları (agent_...)\n  telefonNumarasiId: 'PHONE_NUMBER_ID_BURAYA', // ElevenLabs → Phone Numbers → numara kimliği (phnum_...)\n  // Kimin aranacağını Purpleline söyler (o anki nöbetçi). Purpleline'a ulaşılamazsa ya da o an\n  // nöbetçi yoksa aşağıdaki YEDEK numara aranır; alarm hiçbir zaman sahipsiz kalmaz.\n  yedekNumara: '+90XXXXXXXXXX',                 // yedek: aranacak cep telefonu, +90 ile başlayan\n  yedekAd: 'ADINIZ',                            // yedek kişinin adı (agent bu adla selamlar)\n  hat: 'twilio',                                // numara Twilio'dan ise 'twilio', SIP trunk ise 'sip'\n  arananOnemler: ['kritik'],                    // 'uyari' eklenirse uyarılarda da arar\n  ayniAlarmTekrarDk: 60,\n  beklemeyiSifirla: false,                      // true yapıp kaydedin: tüm 'yakın zamanda arandı' kilitleri silinir (sonra false yapın)                        // aynı alarm için en erken kaç dakika sonra tekrar aransın\n};\n// ======================================================================================================\n\nconst store = $getWorkflowStaticData('global');  // sadece aktif (production) çalışmalarda kalıcıdır\nstore.sonArama = store.sonArama ?? {};\nconst now = Date.now();\n\nif (AYAR.beklemeyiSifirla) store.sonArama = {};\n\n// Her alarm için: aranacak mı, aranmayacaksa neden? (n8n çalışma geçmişinde görünür)\nconst atlananlar = [];\nconst adaylar = [];\nfor (const a of $('Mesajı hazırla').all().map((i) => i.json)) {\n  const son = store.sonArama[a.alarm];\n  if (a.durum !== 'tetiklendi') atlananlar.push({ alarm: a.alarm, neden: 'düzeldi bildirimi (tetiklenme değil)' });\n  else if (!AYAR.arananOnemler.includes(a.onem)) atlananlar.push({ alarm: a.alarm, neden: `önem '${a.onem || 'yok'}', sadece ${AYAR.arananOnemler.join('/')} aranıyor` });\n  else if (son && now - son < AYAR.ayniAlarmTekrarDk * 60000) atlananlar.push({ alarm: a.alarm,\n    neden: `${Math.round((now - son) / 60000)} dk önce arandı; ${AYAR.ayniAlarmTekrarDk} dk dolmadan tekrar aranmaz (AYAR.ayniAlarmTekrarDk / beklemeyiSifirla)` });\n  else adaylar.push(a);\n}\n\n// Aynı alarm tek mesajda birden çok kez gelebilir: alarm adına göre tekilleştir\nconst alarmlar = [...new Map(adaylar.map((a) => [a.alarm, a])).values()];\nif (alarmlar.length === 0) return [{ json: { arama: false, atlananlar } }];  // \"Arama gerekli mi?\" -> Aranmadı\n\nfor (const a of alarmlar) store.sonArama[a.alarm] = now;\nfor (const [k, t] of Object.entries(store.sonArama)) if (now - t > 24 * 3600000) delete store.sonArama[k];\n\n// Telefonda okunacak metin: emoji ve bağlantıları çıkar\nconst temizle = (s) => String(s ?? '')\n  .replace(/[\\u{1F000}-\\u{1FAFF}\\u{2600}-\\u{27BF}\\u{FE0F}]/gu, '')\n  .replace(/https?:\\/\\/\\S+/g, '')\n  .replace(/\\s+/g, ' ').trim();\nconst saat = (iso) => new Date(iso).toLocaleString('tr-TR', {\n  timeZone: 'Europe/Istanbul', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit',\n});\n\n// Arama sırası: birincil nöbetçi -> yedek nöbetçi -> takım lideri (hepsi Purpleline'dan) -> sabit yedek numara.\n// Biri açmazsa, telesekretere düşerse ya da \"yedeği ara\" derse sıradaki aranır.\nlet nobet = {};\ntry { nobet = $('Nöbetçiyi al (Purpleline)').first().json ?? {}; } catch (e) {}\n// Sadece gerçek telefon numarası (E.164: + ve 8-15 rakam); doldurulmamış '+90XXXXXXXXXX' gibi değerler alınmaz\nconst tel = (x) => (typeof x === 'string' && /^\\+[1-9]\\d{7,14}$/.test(x.replace(/\\s/g, '')) ? x.replace(/\\s/g, '') : null);\nconst ilkAd = (s) => String(s || '').split(' ')[0];\nconst liste = [];\nconst ekle = (ad, numara, rol, tamAd) => { if (numara && !liste.some((k) => k.numara === numara)) liste.push({ ad, numara, rol, tam_ad: tamAd || ad }); };\nif (!nobet.error) {\n  ekle(ilkAd(nobet.primary?.person?.name), tel(nobet.primary?.person?.phone), 'birincil nöbetçi', nobet.primary?.person?.name);\n  ekle(ilkAd(nobet.secondary?.person?.name), tel(nobet.secondary?.person?.phone), 'yedek nöbetçi', nobet.secondary?.person?.name);\n  ekle(ilkAd(nobet.leader?.name), tel(nobet.leader?.phone), 'takım lideri', nobet.leader?.name);\n}\nekle(AYAR.yedekAd, tel(AYAR.yedekNumara), 'sabit yedek');\nif (liste.length === 0) throw new Error('Aranacak kimse yok: Purpleline\\'da telefonlu nöbetçi yok ve AYAR.yedekNumara doldurulmamış.');\nconst purplelineOk = liste.length > 0 && liste[0].rol !== 'sabit yedek';\nconst aranacak = liste[0].numara;\nconst ad = liste[0].ad || AYAR.yedekAd;\n\nconst ilk = alarmlar[0];\nconst istek = {\n  agent_id: AYAR.agentId,\n  agent_phone_number_id: AYAR.telefonNumarasiId,\n  to_number: aranacak,\n  conversation_initiation_client_data: {\n    dynamic_variables: {\n      kullanici_adi: ad,\n      alarm_adi: alarmlar.length === 1 ? ilk.alarm : `${ilk.alarm} ve ${alarmlar.length - 1} alarm daha`,\n      alarm_zamani: saat(ilk.zaman),\n      alarm_detayi: alarmlar.map((a) => `${a.alarm}: ${temizle(a.ozet)} ${temizle(a.aciklama)}`.trim())\n        .join(' | ').slice(0, 1500),\n      onem_seviyesi: ilk.onem,\n    },\n  },\n};\nconst url = AYAR.hat === 'sip'\n  ? 'https://api.elevenlabs.io/v1/convai/sip-trunk/outbound-call'\n  : 'https://api.elevenlabs.io/v1/convai/twilio/outbound-call';\n\n// nobet_kaynagi: n8n'in çalışma geçmişinde kimin neden arandığı görünsün (numara yazılmaz)\nconst kaynak = purplelineOk ? `purpleline: ${nobet.call_name}` : (nobet.error ? 'yedek (Purpleline hatası)' : 'yedek (o an nöbetçi yok)');\nreturn [{ json: { arama: true, atlananlar, url, istek, alarmlar: alarmlar.map((a) => a.alarm), nobet_kaynagi: kaynak,\n  liste, sira: 0, kisi: liste[0],\n  // Purpleline alarm geçmişi kaydı (aynı n8n çalışması tekrar gönderirse tek kayıt kalır)\n  alarm_kaydi: {\n    external_id: `n8n-${$execution.id}`,\n    name: istek.conversation_initiation_client_data.dynamic_variables.alarm_adi,\n    severity: ilk.onem || 'kritik',\n    summary: istek.conversation_initiation_client_data.dynamic_variables.alarm_detayi,\n    started_at: ilk.zaman,\n  } } }];\n"
       }
     },
     {
@@ -62,7 +62,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        1700,
+        1920,
         0
       ],
       "retryOnFail": true,
@@ -112,7 +112,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        2140,
+        2360,
         100
       ],
       "parameters": {
@@ -125,7 +125,7 @@
       "type": "n8n-nodes-base.wait",
       "typeVersion": 1.1,
       "position": [
-        2360,
+        2580,
         100
       ],
       "parameters": {
@@ -141,7 +141,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        2580,
+        2800,
         -100
       ],
       "parameters": {
@@ -164,7 +164,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        2800,
+        3020,
         0
       ],
       "parameters": {
@@ -177,7 +177,7 @@
       "type": "n8n-nodes-base.switch",
       "typeVersion": 3.2,
       "position": [
-        3020,
+        3240,
         0
       ],
       "parameters": {
@@ -240,7 +240,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        3460,
+        3680,
         -200
       ],
       "parameters": {
@@ -253,7 +253,7 @@
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
       "position": [
-        3460,
+        3680,
         -40
       ],
       "parameters": {}
@@ -264,7 +264,7 @@
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
       "position": [
-        3460,
+        3680,
         100
       ],
       "parameters": {}
@@ -275,7 +275,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        1040,
+        1260,
         100
       ],
       "retryOnFail": true,
@@ -301,7 +301,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1260,
+        1480,
         100
       ],
       "parameters": {
@@ -314,7 +314,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        3240,
+        3460,
         160
       ],
       "retryOnFail": true,
@@ -340,7 +340,7 @@
       "type": "n8n-nodes-base.switch",
       "typeVersion": 3.2,
       "position": [
-        3240,
+        3460,
         -60
       ],
       "parameters": {
@@ -426,7 +426,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1480,
+        1700,
         100
       ],
       "parameters": {
@@ -439,7 +439,7 @@
       "type": "n8n-nodes-base.merge",
       "typeVersion": 3,
       "position": [
-        1920,
+        2140,
         100
       ],
       "parameters": {
@@ -454,7 +454,7 @@
       "type": "n8n-nodes-base.merge",
       "typeVersion": 3,
       "position": [
-        2580,
+        2800,
         0
       ],
       "parameters": {
@@ -462,6 +462,80 @@
         "combineBy": "combineByPosition",
         "options": {}
       }
+    },
+    {
+      "id": "a1b2c3d4-0024-4000-8000-000000000024",
+      "name": "Arama gerekli mi?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        700,
+        100
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ String($json.arama) }}",
+                    "rightValue": "true",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Ara"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ String($json.arama) }}",
+                    "rightValue": "true",
+                    "operator": {
+                      "type": "string",
+                      "operation": "notEquals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Aranmayacak"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a1b2c3d4-0025-4000-8000-000000000025",
+      "name": "Aranmadı (nedeni: atlananlar)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        920,
+        260
+      ],
+      "parameters": {}
     }
   ],
   "connections": {
@@ -496,7 +570,7 @@
       "main": [
         [
           {
-            "node": "Alarmı kaydet (Purpleline)",
+            "node": "Arama gerekli mi?",
             "type": "main",
             "index": 0
           }
@@ -687,6 +761,24 @@
         [
           {
             "node": "Sonucu değerlendir",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Arama gerekli mi?": {
+      "main": [
+        [
+          {
+            "node": "Alarmı kaydet (Purpleline)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Aranmadı (nedeni: atlananlar)",
             "type": "main",
             "index": 0
           }
