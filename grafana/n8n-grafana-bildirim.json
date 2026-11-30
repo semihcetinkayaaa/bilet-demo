@@ -62,13 +62,13 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        1480,
-        100
+        1700,
+        0
       ],
       "retryOnFail": true,
       "maxTries": 3,
       "waitBetweenTries": 5000,
-      "onError": "continueErrorOutput",
+      "onError": "continueRegularOutput",
       "parameters": {
         "method": "POST",
         "url": "={{ $json.url }}",
@@ -80,19 +80,6 @@
         "options": {
           "timeout": 30000
         }
-      }
-    },
-    {
-      "id": "a1b2c3d4-0007-4000-8000-000000000007",
-      "name": "Arama başarısız",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        1700,
-        300
-      ],
-      "parameters": {
-        "jsCode": "// Arama başlatılamadı: bekleme kilidini kaldır ki Grafana bir sonraki hatırlatmada tekrar arayabilsin.\nconst store = $getWorkflowStaticData('global');\nconst alarmlar = $('Arama kararı').first().json.alarmlar ?? [];\nfor (const a of alarmlar) delete store.sonArama?.[a];\nreturn [{ json: { arama: 'başarısız', alarmlar, hata: $input.first().json.error ?? $input.first().json } }];\n"
       }
     },
     {
@@ -125,11 +112,11 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1700,
-        0
+        2140,
+        100
       ],
       "parameters": {
-        "jsCode": "// Arama başladı: görüşme kimliğini ve arama sırasını sonraki kontroller için sakla.\n// Yedek aramalarda bağlam \"Sıradakini ara\"dan, ilk aramada \"Arama kararı\"ndan gelir.\n// (n8n sürümüne göre çalışmamış bir düğüm boş sonuç döndürebilir; içinde arama sırası olanı seç.)\nconst al = (ad, kac) => { try { return kac === 'son' ? $(ad).last()?.json : $(ad).first()?.json; } catch (e) { return null; } };\nconst gecerli = (c) => c && Array.isArray(c.liste) && c.liste.length > 0 && c.kisi && c.istek;\nlet ctx = [al('Sıradakini ara', 'son'), al('Alarm kaydı', 'ilk'), al('Arama kararı', 'ilk')].find(gecerli);\nif (!ctx) {\n  // Arama kararı eski sürümse (arama sırası üretmiyorsa): tek kişilik sıra kur, akış yine çalışsın\n  const k = al('Arama kararı', 'ilk') ?? {};\n  const dv = k.istek?.conversation_initiation_client_data?.dynamic_variables ?? {};\n  const kisi = { ad: dv.kullanici_adi ?? 'Nöbetçi', numara: k.istek?.to_number, rol: 'nöbetçi' };\n  ctx = { ...k, liste: [kisi], sira: 0, kisi };\n}\nreturn [{ json: {\n  ...ctx,\n  conversation_id: $input.first().json.conversation_id,\n  baslangic: Date.now(),\n} }];\n"
+        "jsCode": "// Arama başlatıldı (ya da başlatılamadı): ElevenLabs cevabı + bağlam birleşik gelir.\nconst j = $input.first().json;\nconst KEYS = ['url', 'istek', 'liste', 'sira', 'kisi', 'conversation_id', 'baslangic', 'alarm_id', 'alarm_kaydi', 'alarmlar', 'nobet_kaynagi', 'baslatma_hatasi'];\nconst ctx = Object.fromEntries(KEYS.filter((k) => k in j).map((k) => [k, j[k]]));\nconst id = typeof j.conversation_id === 'string' && j.conversation_id ? j.conversation_id : null;\nreturn [{ json: { ...ctx, conversation_id: id, baslatma_hatasi: !id, baslangic: Date.now() } }];\n"
       }
     },
     {
@@ -138,8 +125,8 @@
       "type": "n8n-nodes-base.wait",
       "typeVersion": 1.1,
       "position": [
-        1920,
-        0
+        2360,
+        100
       ],
       "parameters": {
         "resume": "timeInterval",
@@ -154,12 +141,12 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        2140,
-        0
+        2580,
+        -100
       ],
       "parameters": {
         "method": "GET",
-        "url": "=https://api.elevenlabs.io/v1/convai/conversations/{{ $('Arama durumu').last().json.conversation_id }}",
+        "url": "=https://api.elevenlabs.io/v1/convai/conversations/{{ $json.conversation_id || 'yok' }}",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "options": {
@@ -168,7 +155,8 @@
       },
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 3000
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
     },
     {
       "id": "a1b2c3d4-0012-4000-8000-000000000012",
@@ -176,11 +164,11 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        2360,
+        2800,
         0
       ],
       "parameters": {
-        "jsCode": "// Görüşme bitti mi, sonuç ne? Karar: 'bekle' | 'tamam' | 'yedek' | 'kimse_yok'\nconst ctx = $('Arama durumu').last().json;\nif (!ctx?.kisi || !Array.isArray(ctx.liste)) throw new Error('Arama sırası bulunamadı: Arama kararı düğümünün kodu güncel mi? (sadece AYAR bölümü değiştirilmeli)');\nconst g = $input.first().json;               // ElevenLabs görüşme ayrıntısı\nconst MAKS_DK = 15;                           // açılmış bir görüşme için en fazla bu kadar beklenir\nconst CALMA_DK = 3;                           // hiç bağlanmayan (initiated'da kalan) arama için bekleme\n\nconst durum = g.status;                       // initiated | in-progress | processing | done | failed\nconst sonuc = g.metadata?.phone_call?.call_result;  // answered | voicemail | busy | no_answer | failed\nconst dc = g.analysis?.data_collection_results ?? {};\nconst liste2 = g.analysis?.data_collection_results_list ?? [];\nconst veri = (k) => dc[k]?.value ?? liste2.find((x) => x.data_collection_id === k)?.value;\nconst evet = (v) => v === true || v === 'true';\nconst hayir = (v) => v === false || v === 'false';\nconst kabul = veri('alarm_kabul');\nconst yedegiAra = veri('yedegi_ara');\nconst konustu = (g.transcript ?? []).some((t) => t.role === 'user' && String(t.message ?? '').trim());\nconst gecenDk = (Date.now() - ctx.baslangic) / 60000;\n\nlet karar, neden;\nif (durum === 'initiated') {\n  // Arama başlatıldı ama bağlanmadı: telefon çalıyor ya da operatöre ulaşılamıyor\n  if (gecenDk < CALMA_DK) { karar = 'bekle'; neden = 'telefon çalıyor'; }\n  else { karar = 'yedek'; neden = `${CALMA_DK} dakikada bağlanamadı`; }\n} else if (['in-progress', 'processing'].includes(durum)) {\n  if (gecenDk < MAKS_DK) { karar = 'bekle'; neden = `görüşme sürüyor (${durum})`; }\n  else { karar = 'tamam'; neden = `${MAKS_DK} dakikadır sürüyor, görüşülüyor sayıldı`; }\n} else if (durum === 'failed') { karar = 'yedek'; neden = 'arama başarısız oldu'; }\nelse if (['voicemail', 'busy', 'no_answer', 'failed'].includes(sonuc)) {\n  karar = 'yedek';\n  neden = { voicemail: 'telesekretere düştü', busy: 'meşguldü', no_answer: 'telefonu açmadı', failed: 'arama bağlanamadı' }[sonuc];\n} else if (evet(yedegiAra)) { karar = 'yedek'; neden = 'müsait değil, yedeğin aranmasını istedi'; }\nelse if (evet(kabul)) { karar = 'tamam'; neden = 'alarmı üstlendi'; }\nelse if (!konustu) { karar = 'yedek'; neden = 'telefonu açtı ama kimse konuşmadı'; }\nelse if (hayir(kabul)) { karar = 'yedek'; neden = 'alarmı üstlenmedi'; }\nelse { karar = 'tamam'; neden = 'görüşüldü'; }\n\nif (karar === 'yedek' && ctx.sira + 1 >= ctx.liste.length) karar = 'kimse_yok';\nconst sure_sn = g.metadata?.call_duration_secs ?? null;\n// Purpleline alarm geçmişine yazılacak görüşme kaydı\nconst gorusme_kaydi = {\n  seq: ctx.sira + 1,\n  person_name: ctx.kisi.tam_ad || ctx.kisi.ad,\n  role: ctx.kisi.rol,\n  outcome: { tamam: 'acknowledged', yedek: 'escalated', kimse_yok: 'unreached' }[karar] ?? 'acknowledged',\n  reason: neden,\n  call_result: sonuc ?? null,\n  duration_secs: sure_sn,\n  summary: g.analysis?.transcript_summary || null,\n  conversation_id: ctx.conversation_id ?? null,\n};\nreturn [{ json: { ...ctx, karar, neden, aranan: `${ctx.kisi.ad} (${ctx.kisi.rol})`, sure_sn, gorusme_kaydi } }];\n"
+        "jsCode": "// Görüşme bitti mi, sonuç ne? Karar: 'bekle' | 'tamam' | 'yedek' | 'kimse_yok'\n// Girdi: ElevenLabs görüşme ayrıntısı + bağlam (Merge ile birleşik). Başka düğüm okunmaz.\nconst j = $input.first().json;\nconst KEYS = ['url', 'istek', 'liste', 'sira', 'kisi', 'conversation_id', 'baslangic', 'alarm_id', 'alarm_kaydi', 'alarmlar', 'nobet_kaynagi', 'baslatma_hatasi'];\nconst ctx = Object.fromEntries(KEYS.filter((k) => k in j).map((k) => [k, j[k]]));\nif (!ctx.kisi || !Array.isArray(ctx.liste)) throw new Error('Arama bağlamı kayıp (Merge düğümünün iki girişi de bağlı mı?)');\nconst g = j;                                  // ElevenLabs görüşme ayrıntısı alanları\nconst MAKS_DK = 15;                           // açılmış bir görüşme için en fazla bu kadar beklenir\nconst CALMA_DK = 3;                           // hiç bağlanmayan (initiated'da kalan) arama için bekleme\n\nconst durum = g.status;                       // initiated | in-progress | processing | done | failed\nconst sonuc = g.metadata?.phone_call?.call_result;  // answered | voicemail | busy | no_answer | failed\nconst dc = g.analysis?.data_collection_results ?? {};\nconst liste2 = g.analysis?.data_collection_results_list ?? [];\nconst veri = (k) => dc[k]?.value ?? liste2.find((x) => x.data_collection_id === k)?.value;\nconst evet = (v) => v === true || v === 'true';\nconst hayir = (v) => v === false || v === 'false';\nconst kabul = veri('alarm_kabul');\nconst yedegiAra = veri('yedegi_ara');\nconst konustu = (g.transcript ?? []).some((t) => t.role === 'user' && String(t.message ?? '').trim());\nconst gecenDk = (Date.now() - ctx.baslangic) / 60000;\n\nlet karar, neden;\nif (ctx.baslatma_hatasi) { karar = 'yedek'; neden = 'arama başlatılamadı'; }\nelse if (!durum) {\n  // ElevenLabs'ten sonuç alınamadı (geçici hata): biraz daha dene, olmazsa sıradakine geç\n  if (gecenDk < MAKS_DK) { karar = 'bekle'; neden = 'görüşme sonucu alınamadı, tekrar denenecek'; }\n  else { karar = 'yedek'; neden = 'görüşme sonucu alınamadı'; }\n} else if (durum === 'initiated') {\n  if (gecenDk < CALMA_DK) { karar = 'bekle'; neden = 'telefon çalıyor'; }\n  else { karar = 'yedek'; neden = `${CALMA_DK} dakikada bağlanamadı`; }\n} else if (['in-progress', 'processing'].includes(durum)) {\n  if (gecenDk < MAKS_DK) { karar = 'bekle'; neden = `görüşme sürüyor (${durum})`; }\n  else { karar = 'tamam'; neden = `${MAKS_DK} dakikadır sürüyor, görüşülüyor sayıldı`; }\n} else if (durum === 'failed') { karar = 'yedek'; neden = 'arama başarısız oldu'; }\nelse if (['voicemail', 'busy', 'no_answer', 'failed'].includes(sonuc)) {\n  karar = 'yedek';\n  neden = { voicemail: 'telesekretere düştü', busy: 'meşguldü', no_answer: 'telefonu açmadı', failed: 'arama bağlanamadı' }[sonuc];\n} else if (evet(yedegiAra)) { karar = 'yedek'; neden = 'müsait değil, yedeğin aranmasını istedi'; }\nelse if (evet(kabul)) { karar = 'tamam'; neden = 'alarmı üstlendi'; }\nelse if (!konustu) { karar = 'yedek'; neden = 'telefonu açtı ama kimse konuşmadı'; }\nelse if (hayir(kabul)) { karar = 'yedek'; neden = 'alarmı üstlenmedi'; }\nelse { karar = 'tamam'; neden = 'görüşüldü'; }\n\nif (karar === 'yedek' && ctx.sira + 1 >= ctx.liste.length) karar = 'kimse_yok';\nconst sure_sn = g.metadata?.call_duration_secs ?? null;\n// Purpleline alarm geçmişine yazılacak görüşme kaydı (\"bekle\" iken kayıt yok)\nconst outcome = { tamam: 'acknowledged', yedek: 'escalated', kimse_yok: 'unreached' }[karar];\nconst gorusme_kaydi = outcome ? {\n  seq: ctx.sira + 1,\n  person_name: ctx.kisi.tam_ad || ctx.kisi.ad,\n  role: ctx.kisi.rol,\n  outcome,\n  reason: neden,\n  call_result: sonuc ?? null,\n  duration_secs: sure_sn,\n  summary: g.analysis?.transcript_summary || null,\n  conversation_id: ctx.conversation_id ?? null,\n} : null;\nreturn [{ json: { ...ctx, karar, neden, aranan: `${ctx.kisi.ad} (${ctx.kisi.rol})`, sure_sn, gorusme_kaydi } }];\n"
       }
     },
     {
@@ -189,7 +177,7 @@
       "type": "n8n-nodes-base.switch",
       "typeVersion": 3.2,
       "position": [
-        2580,
+        3020,
         0
       ],
       "parameters": {
@@ -217,13 +205,33 @@
               },
               "renameOutput": true,
               "outputKey": "Sürüyor"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.karar }}",
+                    "rightValue": "bekle",
+                    "operator": {
+                      "type": "string",
+                      "operation": "notEquals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Bitti"
             }
           ]
         },
-        "options": {
-          "fallbackOutput": "extra",
-          "renameFallbackOutput": "Bitti"
-        }
+        "options": {}
       }
     },
     {
@@ -232,11 +240,11 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        3100,
-        -100
+        3460,
+        -200
       ],
       "parameters": {
-        "jsCode": "// Sıradaki kişiyi ara: aynı alarm, yeni numara; agent'a öncekine neden ulaşılamadığını söyle.\nconst ctx = $('Sonucu değerlendir').last().json;\nif (!ctx?.kisi || !Array.isArray(ctx.liste)) throw new Error('Arama sırası bulunamadı: Arama kararı düğümünün kodu güncel mi? (sadece AYAR bölümü değiştirilmeli)');\nconst sira = ctx.sira + 1;\nconst kisi = ctx.liste[sira];\nconst istek = JSON.parse(JSON.stringify(ctx.istek));\nistek.to_number = kisi.numara;\nconst dv = istek.conversation_initiation_client_data.dynamic_variables;\ndv.kullanici_adi = kisi.ad;\nconst not = `Not: ${ctx.kisi.ad} (${ctx.kisi.rol}) ${ctx.neden}; sizi ${kisi.rol} olarak arıyorum.`;\ndv.alarm_detayi = `${not} | ${String(dv.alarm_detayi).replace(/^Not: [^|]*\\| /, '')}`.slice(0, 1500);\nconst { karar, neden, ...temiz } = ctx;\nreturn [{ json: { ...temiz, istek, sira, kisi } }];\n"
+        "jsCode": "// Sıradaki kişiyi ara: aynı alarm, yeni numara; agent'a öncekine neden ulaşılamadığını söyle.\nconst ctx = $input.first().json;\nconst sira = ctx.sira + 1;\nconst kisi = ctx.liste[sira];\nconst istek = JSON.parse(JSON.stringify(ctx.istek));\nistek.to_number = kisi.numara;\nconst dv = istek.conversation_initiation_client_data.dynamic_variables;\ndv.kullanici_adi = kisi.ad;\nconst not = `Not: ${ctx.kisi.ad} (${ctx.kisi.rol}) ${ctx.neden}; sizi ${kisi.rol} olarak arıyorum.`;\ndv.alarm_detayi = `${not} | ${String(dv.alarm_detayi).replace(/^Not: [^|]*\\| /, '')}`.slice(0, 1500);\nconst { karar, neden, aranan, sure_sn, gorusme_kaydi, conversation_id, baslangic, baslatma_hatasi, ...temiz } = ctx;\nreturn [{ json: { ...temiz, istek, sira, kisi } }];\n"
       }
     },
     {
@@ -245,8 +253,8 @@
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
       "position": [
-        3100,
-        100
+        3460,
+        -40
       ],
       "parameters": {}
     },
@@ -256,8 +264,8 @@
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
       "position": [
-        3100,
-        260
+        3460,
+        100
       ],
       "parameters": {}
     },
@@ -297,7 +305,7 @@
         100
       ],
       "parameters": {
-        "jsCode": "// Arama bağlamına Purpleline alarm kaydının kimliğini ekle (kayıt açılamadıysa boş kalır, arama yine yapılır)\nconst ctx = $('Arama kararı').first().json;\nconst id = $input.first().json?.id;\nreturn [{ json: { ...ctx, alarm_id: Number.isInteger(id) ? id : null } }];\n"
+        "jsCode": "// Arama bağlamına Purpleline alarm kaydının kimliğini ekle (kayıt açılamadıysa boş kalır, arama yine yapılır).\n// Bu düğüm her çalışmada bir kez çalışır; \"Arama kararı\" da bir kez çalıştığı için okumak güvenlidir.\nconst ctx = $('Arama kararı').first().json;\nconst id = $input.first().json?.id;\nreturn [{ json: { ...ctx, alarm_id: Number.isInteger(id) ? id : null } }];\n"
       }
     },
     {
@@ -306,8 +314,8 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        2800,
-        120
+        3240,
+        160
       ],
       "retryOnFail": true,
       "maxTries": 2,
@@ -315,12 +323,12 @@
       "onError": "continueRegularOutput",
       "parameters": {
         "method": "POST",
-        "url": "=https://purpleline-api.semihcetinkaya.tech/api/v1/alarms/{{ $('Sonucu değerlendir').last().json.alarm_id ?? 0 }}/calls",
+        "url": "=https://purpleline-api.semihcetinkaya.tech/api/v1/alarms/{{ $json.alarm_id ?? 0 }}/calls",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify($('Sonucu değerlendir').last().json.gorusme_kaydi) }}",
+        "jsonBody": "={{ JSON.stringify($json.gorusme_kaydi) }}",
         "options": {
           "timeout": 8000
         }
@@ -332,8 +340,8 @@
       "type": "n8n-nodes-base.switch",
       "typeVersion": 3.2,
       "position": [
-        2880,
-        120
+        3240,
+        -60
       ],
       "parameters": {
         "rules": {
@@ -348,7 +356,7 @@
                 },
                 "conditions": [
                   {
-                    "leftValue": "={{ $('Sonucu değerlendir').last().json.karar }}",
+                    "leftValue": "={{ $json.karar }}",
                     "rightValue": "yedek",
                     "operator": {
                       "type": "string",
@@ -371,7 +379,7 @@
                 },
                 "conditions": [
                   {
-                    "leftValue": "={{ $('Sonucu değerlendir').last().json.karar }}",
+                    "leftValue": "={{ $json.karar }}",
                     "rightValue": "tamam",
                     "operator": {
                       "type": "string",
@@ -394,7 +402,7 @@
                 },
                 "conditions": [
                   {
-                    "leftValue": "={{ $('Sonucu değerlendir').last().json.karar }}",
+                    "leftValue": "={{ $json.karar }}",
                     "rightValue": "kimse_yok",
                     "operator": {
                       "type": "string",
@@ -409,6 +417,49 @@
             }
           ]
         },
+        "options": {}
+      }
+    },
+    {
+      "id": "a1b2c3d4-0021-4000-8000-000000000021",
+      "name": "Aranacak",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1480,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// Aranacak kişinin bağlamı (ilk arama: Alarm kaydı'ndan, sonraki aramalar: Sıradakini ara'dan).\n// Bu düğüm hem ElevenLabs'e hem de \"Arama + bağlam\" birleştirmesine gider.\nconst j = $input.first().json;\nif (!j?.kisi || !Array.isArray(j.liste) || !j.istek) {\n  throw new Error('Arama sırası bulunamadı: Arama kararı düğümünün kodu güncel mi? (sadece AYAR bölümü değiştirilmeli)');\n}\nconst { conversation_id, baslangic, baslatma_hatasi, karar, neden, gorusme_kaydi, ...ctx } = j;\nreturn [{ json: ctx }];\n"
+      }
+    },
+    {
+      "id": "a1b2c3d4-0022-4000-8000-000000000022",
+      "name": "Arama + bağlam",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1920,
+        100
+      ],
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      }
+    },
+    {
+      "id": "a1b2c3d4-0023-4000-8000-000000000023",
+      "name": "Sonuç + bağlam",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        2580,
+        0
+      ],
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
         "options": {}
       }
     }
@@ -456,14 +507,7 @@
       "main": [
         [
           {
-            "node": "Arama durumu",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Arama başarısız",
+            "node": "Arama + bağlam",
             "type": "main",
             "index": 0
           }
@@ -499,6 +543,11 @@
             "node": "Görüşme sonucunu al",
             "type": "main",
             "index": 0
+          },
+          {
+            "node": "Sonuç + bağlam",
+            "type": "main",
+            "index": 1
           }
         ]
       ]
@@ -507,7 +556,7 @@
       "main": [
         [
           {
-            "node": "Sonucu değerlendir",
+            "node": "Sonuç + bağlam",
             "type": "main",
             "index": 0
           }
@@ -536,6 +585,11 @@
         ],
         [
           {
+            "node": "Sonraki adım",
+            "type": "main",
+            "index": 0
+          },
+          {
             "node": "Görüşmeyi kaydet (Purpleline)",
             "type": "main",
             "index": 0
@@ -547,7 +601,7 @@
       "main": [
         [
           {
-            "node": "ElevenLabs ile ara",
+            "node": "Aranacak",
             "type": "main",
             "index": 0
           }
@@ -569,18 +623,7 @@
       "main": [
         [
           {
-            "node": "ElevenLabs ile ara",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Görüşmeyi kaydet (Purpleline)": {
-      "main": [
-        [
-          {
-            "node": "Sonraki adım",
+            "node": "Aranacak",
             "type": "main",
             "index": 0
           }
@@ -606,6 +649,44 @@
         [
           {
             "node": "Kimseye ulaşılamadı",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aranacak": {
+      "main": [
+        [
+          {
+            "node": "ElevenLabs ile ara",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Arama + bağlam",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Arama + bağlam": {
+      "main": [
+        [
+          {
+            "node": "Arama durumu",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sonuç + bağlam": {
+      "main": [
+        [
+          {
+            "node": "Sonucu değerlendir",
             "type": "main",
             "index": 0
           }
