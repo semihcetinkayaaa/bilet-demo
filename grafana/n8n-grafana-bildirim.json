@@ -1,5 +1,5 @@
 {
-  "name": "Grafana → Bilet alarmları (sesli arama + eskalasyon)",
+  "name": "Grafana → Bilet alarmları (SERA ile sesli arama + eskalasyon)",
   "nodes": [
     {
       "id": "a1b2c3d4-0001-4000-8000-000000000001",
@@ -53,25 +53,22 @@
         100
       ],
       "parameters": {
-        "jsCode": "// Hangi alarmlarda telefonla aranacağına karar verir ve ElevenLabs arama isteğini hazırlar.\n// ====== AYARLAR: değerleri n8n içinde doldurun (bu dosyayı gerçek değerlerle git'e göndermeyin) ======\nconst AYAR = {\n  agentId: 'AGENT_ID_BURAYA',                  // ElevenLabs → agent ayarları (agent_...)\n  telefonNumarasiId: 'PHONE_NUMBER_ID_BURAYA', // ElevenLabs → Phone Numbers → numara kimliği (phnum_...)\n  // Kimin aranacağını Purpleline söyler (o anki nöbetçi). Purpleline'a ulaşılamazsa ya da o an\n  // nöbetçi yoksa aşağıdaki YEDEK numara aranır; alarm hiçbir zaman sahipsiz kalmaz.\n  yedekNumara: '+90XXXXXXXXXX',                 // yedek: aranacak cep telefonu, +90 ile başlayan\n  yedekAd: 'ADINIZ',                            // yedek kişinin adı (agent bu adla selamlar)\n  hat: 'twilio',                                // numara Twilio'dan ise 'twilio', SIP trunk ise 'sip'\n  arananOnemler: ['kritik'],                    // 'uyari' eklenirse uyarılarda da arar\n  ayniAlarmTekrarDk: 60,                        // aynı alarm için en erken kaç dakika sonra tekrar aransın\n  beklemeyiSifirla: false,                      // true yapıp kaydedin: 'yakın zamanda arandı' kilitleri silinir (sonra false yapın)\n};\n// ======================================================================================================\n\nconst store = $getWorkflowStaticData('global');  // sadece aktif (production) çalışmalarda kalıcıdır\nstore.sonArama = store.sonArama ?? {};\nconst now = Date.now();\n\nif (AYAR.beklemeyiSifirla) store.sonArama = {};\n\n// Her alarm için: aranacak mı, aranmayacaksa neden? (n8n çalışma geçmişinde görünür)\nconst atlananlar = [];\nconst adaylar = [];\nfor (const a of $('Mesajı hazırla').all().map((i) => i.json)) {\n  const son = store.sonArama[a.alarm];\n  if (a.durum !== 'tetiklendi') atlananlar.push({ alarm: a.alarm, neden: 'düzeldi bildirimi (tetiklenme değil)' });\n  else if (!AYAR.arananOnemler.includes(a.onem)) atlananlar.push({ alarm: a.alarm, neden: `önem '${a.onem || 'yok'}', sadece ${AYAR.arananOnemler.join('/')} aranıyor` });\n  else if (son && now - son < AYAR.ayniAlarmTekrarDk * 60000) atlananlar.push({ alarm: a.alarm,\n    neden: `${Math.round((now - son) / 60000)} dk önce arandı; ${AYAR.ayniAlarmTekrarDk} dk dolmadan tekrar aranmaz (AYAR.ayniAlarmTekrarDk / beklemeyiSifirla)` });\n  else adaylar.push(a);\n}\n\n// Aynı alarm tek mesajda birden çok kez gelebilir: alarm adına göre tekilleştir\nconst alarmlar = [...new Map(adaylar.map((a) => [a.alarm, a])).values()];\nif (alarmlar.length === 0) return [{ json: { arama: false, atlananlar } }];  // \"Arama gerekli mi?\" -> Aranmadı\n\nfor (const a of alarmlar) store.sonArama[a.alarm] = now;\nfor (const [k, t] of Object.entries(store.sonArama)) if (now - t > 24 * 3600000) delete store.sonArama[k];\n\n// Telefonda okunacak metin: emoji ve bağlantıları çıkar\nconst temizle = (s) => String(s ?? '')\n  .replace(/[\\u{1F000}-\\u{1FAFF}\\u{2600}-\\u{27BF}\\u{FE0F}]/gu, '')\n  .replace(/https?:\\/\\/\\S+/g, '')\n  .replace(/\\s+/g, ' ').trim();\nconst saat = (iso) => new Date(iso).toLocaleString('tr-TR', {\n  timeZone: 'Europe/Istanbul', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit',\n});\n\n// Arama sırası: birincil nöbetçi -> yedek nöbetçi -> takım lideri (hepsi Purpleline'dan) -> sabit yedek numara.\n// Biri açmazsa, telesekretere düşerse ya da \"yedeği ara\" derse sıradaki aranır.\nlet nobet = {};\ntry { nobet = $('Nöbetçiyi al (Purpleline)').first().json ?? {}; } catch (e) {}\n// Sadece gerçek telefon numarası (E.164: + ve 8-15 rakam); doldurulmamış '+90XXXXXXXXXX' gibi değerler alınmaz\nconst tel = (x) => (typeof x === 'string' && /^\\+[1-9]\\d{7,14}$/.test(x.replace(/\\s/g, '')) ? x.replace(/\\s/g, '') : null);\nconst ilkAd = (s) => String(s || '').split(' ')[0];\nconst liste = [];\nconst ekle = (ad, numara, rol, tamAd) => { if (numara && !liste.some((k) => k.numara === numara)) liste.push({ ad, numara, rol, tam_ad: tamAd || ad }); };\nif (!nobet.error) {\n  ekle(ilkAd(nobet.primary?.person?.name), tel(nobet.primary?.person?.phone), 'birincil nöbetçi', nobet.primary?.person?.name);\n  ekle(ilkAd(nobet.secondary?.person?.name), tel(nobet.secondary?.person?.phone), 'yedek nöbetçi', nobet.secondary?.person?.name);\n  ekle(ilkAd(nobet.leader?.name), tel(nobet.leader?.phone), 'takım lideri', nobet.leader?.name);\n}\nekle(AYAR.yedekAd, tel(AYAR.yedekNumara), 'sabit yedek');\nif (liste.length === 0) throw new Error('Aranacak kimse yok: Purpleline\\'da telefonlu nöbetçi yok ve AYAR.yedekNumara doldurulmamış.');\nconst purplelineOk = liste.length > 0 && liste[0].rol !== 'sabit yedek';\nconst aranacak = liste[0].numara;\nconst ad = liste[0].ad || AYAR.yedekAd;\n\nconst ilk = alarmlar[0];\nconst istek = {\n  agent_id: AYAR.agentId,\n  agent_phone_number_id: AYAR.telefonNumarasiId,\n  to_number: aranacak,\n  conversation_initiation_client_data: {\n    dynamic_variables: {\n      kullanici_adi: ad,\n      alarm_adi: alarmlar.length === 1 ? ilk.alarm : `${ilk.alarm} ve ${alarmlar.length - 1} alarm daha`,\n      alarm_zamani: saat(ilk.zaman),\n      alarm_detayi: alarmlar.map((a) => `${a.alarm}: ${temizle(a.ozet)} ${temizle(a.aciklama)}`.trim())\n        .join(' | ').slice(0, 1500),\n      onem_seviyesi: ilk.onem,\n    },\n  },\n};\nconst url = AYAR.hat === 'sip'\n  ? 'https://api.elevenlabs.io/v1/convai/sip-trunk/outbound-call'\n  : 'https://api.elevenlabs.io/v1/convai/twilio/outbound-call';\n\n// nobet_kaynagi: n8n'in çalışma geçmişinde kimin neden arandığı görünsün (numara yazılmaz)\nconst kaynak = purplelineOk ? `purpleline: ${nobet.call_name}` : (nobet.error ? 'yedek (Purpleline hatası)' : 'yedek (o an nöbetçi yok)');\nreturn [{ json: { arama: true, atlananlar, url, istek, alarmlar: alarmlar.map((a) => a.alarm), nobet_kaynagi: kaynak,\n  liste, sira: 0, kisi: liste[0],\n  // Purpleline alarm geçmişi kaydı (aynı n8n çalışması tekrar gönderirse tek kayıt kalır)\n  alarm_kaydi: {\n    external_id: `n8n-${$execution.id}`,\n    name: istek.conversation_initiation_client_data.dynamic_variables.alarm_adi,\n    severity: ilk.onem || 'kritik',\n    summary: istek.conversation_initiation_client_data.dynamic_variables.alarm_detayi,\n    started_at: ilk.zaman,\n  } } }];\n"
+        "jsCode": "// Hangi alarmlarda telefonla aranacağına karar verir ve SERA arama isteğini hazırlar.\n// ====== AYARLAR: değerleri n8n içinde doldurun (bu dosyayı gerçek değerlerle git'e göndermeyin) ======\nconst AYAR = {\n  seraUrl: 'https://sera.semihcetinkaya.tech', // SERA adresi (sonunda / olmadan)\n  // Kimin aranacağını Purpleline söyler (o anki nöbetçi). Purpleline'a ulaşılamazsa ya da o an\n  // nöbetçi yoksa aşağıdaki YEDEK numara aranır; alarm hiçbir zaman sahipsiz kalmaz.\n  yedekNumara: '+90XXXXXXXXXX',                 // yedek: aranacak cep telefonu, +90 ile başlayan\n  yedekAd: 'ADINIZ',                            // yedek kişinin adı (SERA bu adla selamlar)\n  arananOnemler: ['kritik'],                    // 'uyari' eklenirse uyarılarda da arar\n  ayniAlarmTekrarDk: 60,                        // aynı alarm için en erken kaç dakika sonra tekrar aransın\n  beklemeyiSifirla: false,                      // true yapıp kaydedin: 'yakın zamanda arandı' kilitleri silinir (sonra false yapın)\n};\n// ======================================================================================================\n\nconst store = $getWorkflowStaticData('global');  // sadece aktif (production) çalışmalarda kalıcıdır\nstore.sonArama = store.sonArama ?? {};\nconst now = Date.now();\n\nif (AYAR.beklemeyiSifirla) store.sonArama = {};\n\n// Her alarm için: aranacak mı, aranmayacaksa neden? (n8n çalışma geçmişinde görünür)\nconst atlananlar = [];\nconst adaylar = [];\nfor (const a of $('Mesajı hazırla').all().map((i) => i.json)) {\n  const son = store.sonArama[a.alarm];\n  if (a.durum !== 'tetiklendi') atlananlar.push({ alarm: a.alarm, neden: 'düzeldi bildirimi (tetiklenme değil)' });\n  else if (!AYAR.arananOnemler.includes(a.onem)) atlananlar.push({ alarm: a.alarm, neden: `önem '${a.onem || 'yok'}', sadece ${AYAR.arananOnemler.join('/')} aranıyor` });\n  else if (son && now - son < AYAR.ayniAlarmTekrarDk * 60000) atlananlar.push({ alarm: a.alarm,\n    neden: `${Math.round((now - son) / 60000)} dk önce arandı; ${AYAR.ayniAlarmTekrarDk} dk dolmadan tekrar aranmaz (AYAR.ayniAlarmTekrarDk / beklemeyiSifirla)` });\n  else adaylar.push(a);\n}\n\n// Aynı alarm tek mesajda birden çok kez gelebilir: alarm adına göre tekilleştir\nconst alarmlar = [...new Map(adaylar.map((a) => [a.alarm, a])).values()];\nif (alarmlar.length === 0) return [{ json: { arama: false, atlananlar } }];  // \"Arama gerekli mi?\" -> Aranmadı\n\nfor (const a of alarmlar) store.sonArama[a.alarm] = now;\nfor (const [k, t] of Object.entries(store.sonArama)) if (now - t > 24 * 3600000) delete store.sonArama[k];\n\n// Telefonda okunacak metin: emoji ve bağlantıları çıkar\nconst temizle = (s) => String(s ?? '')\n  .replace(/[\\u{1F000}-\\u{1FAFF}\\u{2600}-\\u{27BF}\\u{FE0F}]/gu, '')\n  .replace(/https?:\\/\\/\\S+/g, '')\n  .replace(/\\s+/g, ' ').trim();\n\n// Arama sırası: birincil nöbetçi -> yedek nöbetçi -> takım lideri (hepsi Purpleline'dan) -> sabit yedek numara.\n// Biri açmazsa, telesekretere düşerse, alarmı üstlenmezse ya da \"yedeği ara\" derse sıradaki aranır.\nlet nobet = {};\ntry { nobet = $('Nöbetçiyi al (Purpleline)').first().json ?? {}; } catch (e) {}\n// Sadece gerçek telefon numarası (E.164: + ve 8-15 rakam); doldurulmamış '+90XXXXXXXXXX' gibi değerler alınmaz\nconst tel = (x) => (typeof x === 'string' && /^\\+[1-9]\\d{7,14}$/.test(x.replace(/\\s/g, '')) ? x.replace(/\\s/g, '') : null);\nconst ilkAd = (s) => String(s || '').split(' ')[0];\nconst liste = [];\nconst ekle = (ad, numara, rol, tamAd) => { if (numara && !liste.some((k) => k.numara === numara)) liste.push({ ad, numara, rol, tam_ad: tamAd || ad }); };\nif (!nobet.error) {\n  ekle(ilkAd(nobet.primary?.person?.name), tel(nobet.primary?.person?.phone), 'birincil nöbetçi', nobet.primary?.person?.name);\n  ekle(ilkAd(nobet.secondary?.person?.name), tel(nobet.secondary?.person?.phone), 'yedek nöbetçi', nobet.secondary?.person?.name);\n  ekle(ilkAd(nobet.leader?.name), tel(nobet.leader?.phone), 'takım lideri', nobet.leader?.name);\n}\nekle(AYAR.yedekAd, tel(AYAR.yedekNumara), 'sabit yedek');\nif (liste.length === 0) throw new Error('Aranacak kimse yok: Purpleline\\'da telefonlu nöbetçi yok ve AYAR.yedekNumara doldurulmamış.');\nconst purplelineOk = liste[0].rol !== 'sabit yedek';\n\nconst ilk = alarmlar[0];\nconst alarmAdi = alarmlar.length === 1 ? ilk.alarm : `${ilk.alarm} ve ${alarmlar.length - 1} alarm daha`;\n// SERA ayrıntıyı telefonda sesli okur: kısa tut\nconst detay = alarmlar.map((a) => `${temizle(a.ozet)} ${temizle(a.aciklama)}`.trim() || a.alarm).join(' ').slice(0, 600);\nconst istek = {\n  telefon: liste[0].numara,\n  kisi_adi: liste[0].ad || AYAR.yedekAd,\n  alarm: { ad: alarmAdi.slice(0, 200), onem: ilk.onem || 'kritik', detay },\n};\n\n// nobet_kaynagi: n8n'in çalışma geçmişinde kimin neden arandığı görünsün (numara yazılmaz)\nconst kaynak = purplelineOk ? `purpleline: ${nobet.call_name}` : (nobet.error ? 'yedek (Purpleline hatası)' : 'yedek (o an nöbetçi yok)');\nreturn [{ json: { arama: true, atlananlar, sera_url: AYAR.seraUrl.replace(/\\/+$/, ''), istek, detay_ilk: detay,\n  alarmlar: alarmlar.map((a) => a.alarm), nobet_kaynagi: kaynak, liste, sira: 0, kisi: liste[0],\n  // Purpleline alarm geçmişi kaydı (aynı n8n çalışması tekrar gönderirse tek kayıt kalır)\n  alarm_kaydi: {\n    external_id: `n8n-${$execution.id}`,\n    name: alarmAdi,\n    severity: ilk.onem || 'kritik',\n    summary: detay,\n    started_at: ilk.zaman,\n  } } }];\n"
       }
     },
     {
       "id": "a1b2c3d4-0005-4000-8000-000000000005",
-      "name": "ElevenLabs ile ara",
+      "name": "SERA ile ara",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
         1920,
         0
       ],
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 5000,
       "onError": "continueRegularOutput",
       "parameters": {
         "method": "POST",
-        "url": "={{ $json.url }}",
+        "url": "={{ $json.sera_url }}/api/v1/aramalar",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
@@ -116,12 +113,12 @@
         0
       ],
       "parameters": {
-        "jsCode": "// Arama başladı (ya da başlatılamadı).\n// ElevenLabs'in cevabı $input'tan; bu aramanın bağlamı (kim aranıyor, sıra, alarm) \"Aranacak\" düğümünün\n// BU aramaya ait çıktısından gelir. itemMatching, n8n'in öğe eşleştirmesini kullanır: döngünün kaçıncı\n// turunda olursa olsun doğru aramayı bulur. (Merge düğümü döngüde güvenilir değildi.)\nconst j = $input.first().json ?? {};\nlet ctx = null;\ntry { ctx = $('Aranacak').itemMatching(0)?.json ?? null; } catch (e) {}\nif (!ctx?.kisi || !Array.isArray(ctx.liste)) throw new Error('Arama bağlamı bulunamadı: \"Aranacak\" düğümü bu aramaya bağlı mı?');\nconst { slack_metni, ...temiz } = ctx;\nconst id = typeof j.conversation_id === 'string' && j.conversation_id ? j.conversation_id : null;\nreturn [{ json: { ...temiz, conversation_id: id, baslatma_hatasi: !id, baslangic: Date.now() } }];\n"
+        "jsCode": "// Arama başladı (ya da başlatılamadı).\n// SERA'nın cevabı $input'tan; bu aramanın bağlamı (kim aranıyor, sıra, alarm) \"Aranacak\" düğümünün\n// BU aramaya ait çıktısından gelir. itemMatching, n8n'in öğe eşleştirmesini kullanır: döngünün kaçıncı\n// turunda olursa olsun doğru aramayı bulur.\nconst j = $input.first().json ?? {};\nlet ctx = null;\ntry { ctx = $('Aranacak').itemMatching(0)?.json ?? null; } catch (e) {}\nif (!ctx?.kisi || !Array.isArray(ctx.liste)) throw new Error('Arama bağlamı bulunamadı: \"Aranacak\" düğümü bu aramaya bağlı mı?');\nconst { slack_metni, ...temiz } = ctx;\nconst id = typeof j.gorusme_id === 'string' && j.gorusme_id ? j.gorusme_id : null;\nconst hata = id ? null : String(j.error?.message ?? j.detail ?? 'SERA cevap vermedi').slice(0, 200);\nreturn [{ json: { ...temiz, gorusme_id: id, baslatma_hatasi: !id, baslatma_nedeni: hata, baslangic: Date.now() } }];\n"
       }
     },
     {
       "id": "a1b2c3d4-0010-4000-8000-000000000010",
-      "name": "30 sn bekle",
+      "name": "15 sn bekle",
       "type": "n8n-nodes-base.wait",
       "typeVersion": 1.1,
       "position": [
@@ -130,7 +127,7 @@
       ],
       "parameters": {
         "resume": "timeInterval",
-        "amount": 30,
+        "amount": 15,
         "unit": "seconds"
       },
       "webhookId": "7c2d9e41-5b3a-4f6e-8a1d-2e3f4a5b6c7d"
@@ -146,7 +143,7 @@
       ],
       "parameters": {
         "method": "GET",
-        "url": "=https://api.elevenlabs.io/v1/convai/conversations/{{ $json.conversation_id || 'yok' }}",
+        "url": "={{ $json.sera_url }}/api/v1/aramalar/{{ $json.gorusme_id || 'yok' }}",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "options": {
@@ -168,7 +165,7 @@
         0
       ],
       "parameters": {
-        "jsCode": "// Görüşme bitti mi, sonuç ne? Karar: 'bekle' | 'tamam' | 'yedek' | 'kimse_yok'\n// ElevenLabs görüşme ayrıntısı $input'tan; arama bağlamı \"30 sn bekle\" düğümünün BU kontrole ait\n// çıktısından (n8n öğe eşleştirmesi; döngüde de doğru turu bulur).\nconst g = $input.first().json ?? {};\nlet ctx = null;\ntry { ctx = $('30 sn bekle').itemMatching(0)?.json ?? null; } catch (e) {}\nif (!ctx?.kisi || !Array.isArray(ctx.liste)) throw new Error('Arama bağlamı bulunamadı: \"30 sn bekle\" düğümü bu kontrole bağlı mı?');\n{\n  // önceki kontrolün karar alanlarını taşıma\n  const { karar: _k, neden: _n, aranan: _a, sure_sn: _s, gorusme_kaydi: _g, slack_metni: _m, ...temiz } = ctx;\n  ctx = temiz;\n}\nconst MAKS_DK = 15;                           // açılmış bir görüşme için en fazla bu kadar beklenir\nconst CALMA_DK = 3;                           // hiç bağlanmayan (initiated'da kalan) arama için bekleme\n\nconst durum = g.status;                       // initiated | in-progress | processing | done | failed\nconst sonuc = g.metadata?.phone_call?.call_result;  // answered | voicemail | busy | no_answer | failed\nconst dc = g.analysis?.data_collection_results ?? {};\nconst liste2 = g.analysis?.data_collection_results_list ?? [];\nconst veri = (k) => dc[k]?.value ?? liste2.find((x) => x.data_collection_id === k)?.value;\nconst evet = (v) => v === true || v === 'true';\nconst hayir = (v) => v === false || v === 'false';\nconst kabul = veri('alarm_kabul');\nconst yedegiAra = veri('yedegi_ara');\nconst konustu = (g.transcript ?? []).some((t) => t.role === 'user' && String(t.message ?? '').trim());\n// Yedek sinyal: Data collection gelmezse agent'ın kapanış cümlesine bak (prompt: \"Anladım, yedek nöbetçiyi arıyorum\")\nconst kucuk = (s) => String(s ?? '').toLocaleLowerCase('tr');\nconst agentYedekDedi = (g.transcript ?? []).some((t) => t.role === 'agent'\n  && /yedek(\\s+nöbetçi(yi|ye)?)?\\s+(arıyorum|arayacağım|arayalım|arıyoruz)/.test(kucuk(t.message)));\n// Yedek sinyal 2: agent görüşmeyi end_call aracıyla kapatırken gerekçe yazar (ör. \"Kullanıcı yedek nöbetçiyi aramayı tercih etti\")\nconst kapanisGerekceleri = (g.transcript ?? []).flatMap((t) => [\n  ...(t.tool_results ?? []).filter((r) => r.tool_name === 'end_call').map((r) => {\n    let v = r.result?.reason;\n    if (!v) { try { v = JSON.parse(r.result_value ?? '{}').reason; } catch (e) {} }\n    return v;\n  }),\n  ...(t.tool_calls ?? []).filter((r) => r.tool_name === 'end_call').map((r) => {\n    try { return JSON.parse(r.params_as_json ?? '{}').reason; } catch (e) { return null; }\n  }),\n]).filter(Boolean).map(kucuk);\nconst kapanisYedek = kapanisGerekceleri.some((r) => /yedek/.test(r) && !/(yedeğ[ei]|yedek nöbetçiy[ei]) (aramay[ıa] )?gerek (yok|kalmadı)/.test(r));\nconst veriYok = yedegiAra === undefined && kabul === undefined;\n// Telesekreter / operatör anonsu: telefon açılmadığında operatör \"ulaşılamıyor\" der ya da sesli mesaja düşer.\n// ElevenLabs bunu açılmış görüşme ve kullanıcı konuşması sanabilir.\nconst kullaniciMetni = kucuk((g.transcript ?? []).filter((t) => t.role === 'user').map((t) => t.message ?? '').join(' '));\nconst telesekreterAraci = (g.transcript ?? []).some((t) => [...(t.tool_calls ?? []), ...(t.tool_results ?? [])]\n  .some((r) => /voicemail/.test(`${r.tool_name ?? ''} ${r.tool_id ?? ''}`)));\nconst operatorAnonsu = /(ulaşılamıyor|ulaşılamamaktadır|kapsama alanı dışında|telefonu kapalı|sesli mesaj|mesaj bırak|sinyal sesinden sonra|cevap verememektedir|daha sonra tekrar dene|not available|leave a message|voicemail|after the tone)/.test(kullaniciMetni);\n// Açık kabul sinyalleri (Data collection boş geldiğinde)\nconst kabulCumlesi = /(üstlen(iyorum|dim|eceğim)|ben bak(ıyorum|arım|acağım)|ilgileniyorum|ilgilenirim|hallediyorum|hallederim|bakıyorum|kontrol ediyorum)/.test(kullaniciMetni);\nconst kapanisKabul = kapanisGerekceleri.some((r) => /(üstlen|ilgilen|kontrol edecek|bakacak)/.test(r) && !/yedek/.test(r));\n// İlgilenme sinyalleri: nöbetçi SERA'ya kontrol yaptırdıysa (MCP/araç çağrısı) ya da anlamlı bir görüşme olduysa\n// alarmla bizzat ilgileniyor demektir (telesekreter/anons/yedek talebi bundan önce elenir).\nconst SISTEM_ARACLARI = /^(end_call|voicemail|voicemail_detection|language_detection|skip_turn|transfer_to_number|transfer_to_agent)$/;\nconst aracKullanildi = (g.transcript ?? []).some((t) => (t.tool_calls ?? []).some((r) => r.tool_name && !SISTEM_ARACLARI.test(r.tool_name)));\nconst kullaniciTurlari = (g.transcript ?? []).filter((t) => t.role === 'user' && String(t.message ?? '').trim()).length;\nconst sureSn = g.metadata?.call_duration_secs ?? 0;\nconst anlamliGorusme = kullaniciTurlari >= 3 && sureSn >= 45;\nconst gecenDk = (Date.now() - ctx.baslangic) / 60000;\n\nlet karar, neden;\nif (ctx.baslatma_hatasi) { karar = 'yedek'; neden = 'arama başlatılamadı'; }\nelse if (!durum) {\n  // ElevenLabs'ten sonuç alınamadı (geçici hata): biraz daha dene, olmazsa sıradakine geç\n  if (gecenDk < MAKS_DK) { karar = 'bekle'; neden = 'görüşme sonucu alınamadı, tekrar denenecek'; }\n  else { karar = 'yedek'; neden = 'görüşme sonucu alınamadı'; }\n} else if (durum === 'initiated') {\n  if (gecenDk < CALMA_DK) { karar = 'bekle'; neden = 'telefon çalıyor'; }\n  else { karar = 'yedek'; neden = `${CALMA_DK} dakikada bağlanamadı`; }\n} else if (['in-progress', 'processing'].includes(durum)) {\n  if (gecenDk < MAKS_DK) { karar = 'bekle'; neden = `görüşme sürüyor (${durum})`; }\n  else { karar = 'tamam'; neden = `${MAKS_DK} dakikadır sürüyor, görüşülüyor sayıldı`; }\n} else if (durum === 'failed') { karar = 'yedek'; neden = 'arama başarısız oldu'; }\nelse if (['voicemail', 'busy', 'no_answer', 'failed'].includes(sonuc)) {\n  karar = 'yedek';\n  neden = { voicemail: 'telesekretere düştü', busy: 'meşguldü', no_answer: 'telefonu açmadı', failed: 'arama bağlanamadı' }[sonuc];\n} else if (telesekreterAraci || operatorAnonsu) { karar = 'yedek'; neden = 'telesekretere ya da operatör anonsuna düştü'; }\nelse if (evet(yedegiAra)) { karar = 'yedek'; neden = 'müsait değil, yedeğin aranmasını istedi'; }\nelse if (veriYok && (kapanisYedek || agentYedekDedi)) { karar = 'yedek'; neden = `yedeğin aranmasını istedi (${kapanisYedek ? 'agent\\'ın görüşmeyi kapatma gerekçesinden' : 'agent\\'ın cümlesinden'} anlaşıldı)`; }\nelse if (evet(kabul)) { karar = 'tamam'; neden = 'alarmı üstlendi'; }\nelse if (veriYok && (kapanisKabul || kabulCumlesi)) { karar = 'tamam'; neden = 'alarmı üstlendi (görüşmeden anlaşıldı)'; }\nelse if (veriYok && aracKullanildi) { karar = 'tamam'; neden = 'alarmla ilgilendi: SERA\\'ya kontrol yaptırdı'; }\nelse if (veriYok && anlamliGorusme) { karar = 'tamam'; neden = `alarmla ilgilendi: ${Math.round(sureSn / 60)} dk görüşüldü`; }\nelse if (!konustu) { karar = 'yedek'; neden = 'telefonu açtı ama kimse konuşmadı'; }\n// Açık bir kabul yoksa alarm sahipsiz sayılır: sıradaki aranır\nelse { karar = 'yedek'; neden = hayir(kabul) ? 'alarmı üstlenmedi' : 'alarmı açıkça üstlenmedi' + (veriYok ? ' (Data collection boş; ElevenLabs Analysis ayarını kontrol edin)' : ''); }\n\nif (karar === 'yedek' && ctx.sira + 1 >= ctx.liste.length) karar = 'kimse_yok';\nconst sure_sn = g.metadata?.call_duration_secs ?? null;\n// Purpleline alarm geçmişine yazılacak görüşme kaydı (\"bekle\" iken kayıt yok)\nconst outcome = { tamam: 'acknowledged', yedek: 'escalated', kimse_yok: 'unreached' }[karar];\nconst gorusme_kaydi = outcome ? {\n  seq: ctx.sira + 1,\n  person_name: ctx.kisi.tam_ad || ctx.kisi.ad,\n  role: ctx.kisi.rol,\n  outcome,\n  reason: neden,\n  call_result: sonuc ?? null,\n  duration_secs: sure_sn,\n  summary: g.analysis?.transcript_summary || null,\n  conversation_id: ctx.conversation_id ?? null,\n} : null;\n// Slack mesajı (\"bekle\" iken mesaj yok)\nconst alarmAdi = ctx.istek?.conversation_initiation_client_data?.dynamic_variables?.alarm_adi ?? 'Alarm';\nconst kim = `*${ctx.kisi.tam_ad || ctx.kisi.ad}* (${ctx.kisi.rol})`;\nconst ozet = g.analysis?.transcript_summary ? `\\n> ${g.analysis.transcript_summary}` : '';\nconst slack_metni = {\n  tamam: `✅ *${alarmAdi}* alarmını ${kim} üstlendi.${ozet}`,\n  yedek: `⚠️ ${kim}: ${neden}. Sıradaki aranıyor.`,\n  kimse_yok: `🚨 <!channel> *${alarmAdi}*: arama sırasındaki kimseye ulaşılamadı! Son durum: ${kim} ${neden}.`,\n}[karar] ?? null;\nreturn [{ json: { ...ctx, karar, neden, aranan: `${ctx.kisi.ad} (${ctx.kisi.rol})`, sure_sn, gorusme_kaydi, slack_metni } }];\n"
+        "jsCode": "// Görüşme bitti mi, sonuç ne? Karar: 'bekle' | 'tamam' | 'yedek' | 'kimse_yok'\n// Kararı SERA verir (görüşme sonu analizi: ustlendi / yedek_istendi / ustlenmedi / konusulmadi / ulasilamadi);\n// burada yalnızca eskalasyona çevrilir. Bağlam \"15 sn bekle\" düğümünün BU kontrole ait çıktısından gelir.\nconst g = $input.first().json ?? {};\nlet ctx = null;\ntry { ctx = $('15 sn bekle').itemMatching(0)?.json ?? null; } catch (e) {}\nif (!ctx?.kisi || !Array.isArray(ctx.liste)) throw new Error('Arama bağlamı bulunamadı: \"15 sn bekle\" düğümü bu kontrole bağlı mı?');\n{\n  // önceki kontrolün karar alanlarını taşıma\n  const { karar: _k, neden: _n, aranan: _a, sure_sn: _s, gorusme_kaydi: _g, slack_metni: _m, ...temiz } = ctx;\n  ctx = temiz;\n}\nconst MAKS_DK = 15;  // bu sürede sonuçlanmayan arama için sıradakine geçilir (SERA görüşmesi en fazla 10 dk sürer)\nconst gecenDk = (Date.now() - ctx.baslangic) / 60000;\nconst ULASILAMADI = {\n  cevapsiz: 'telefonu açmadı', mesgul: 'meşguldü', telesekreter: 'telesekretere düştü',\n  basarisiz: 'arama bağlanamadı', iptal: 'arama iptal edildi', kesildi: 'görüşme yarım kaldı (SERA yeniden başladı)',\n};\n\nlet karar, neden;\nif (ctx.baslatma_hatasi) { karar = 'yedek'; neden = `arama başlatılamadı (${ctx.baslatma_nedeni})`; }\nelse if (!g.durum) {\n  // SERA'dan durum alınamadı (geçici hata): biraz daha dene, olmazsa sıradakine geç\n  if (gecenDk < MAKS_DK) { karar = 'bekle'; neden = 'görüşme durumu alınamadı, tekrar denenecek'; }\n  else { karar = 'yedek'; neden = 'görüşme durumu alınamadı'; }\n} else if (g.durum !== 'bitti') {\n  if (gecenDk < MAKS_DK) { karar = 'bekle'; neden = `görüşme sürüyor (${g.durum})`; }\n  else { karar = 'yedek'; neden = `${MAKS_DK} dakikada sonuçlanmadı`; }\n} else {\n  switch (g.karar) {\n    case 'ustlendi': karar = 'tamam'; neden = 'alarmı üstlendi'; break;\n    case 'yedek_istendi': karar = 'yedek'; neden = 'müsait değil, yedeğin aranmasını istedi'; break;\n    case 'ustlenmedi': karar = 'yedek'; neden = 'alarmı açıkça üstlenmedi'; break;\n    case 'konusulmadi': karar = 'yedek'; neden = 'telefonu açtı ama konuşmadı'; break;\n    case 'ulasilamadi': karar = 'yedek'; neden = ULASILAMADI[g.arama_sonucu] || 'ulaşılamadı'; break;\n    default: karar = 'yedek'; neden = `beklenmeyen karar: ${g.karar}`;\n  }\n}\n\nif (karar === 'yedek' && ctx.sira + 1 >= ctx.liste.length) karar = 'kimse_yok';\nconst sure_sn = g.sure_sn ?? null;\n// Purpleline alarm geçmişine yazılacak görüşme kaydı (\"bekle\" iken kayıt yok)\nconst outcome = { tamam: 'acknowledged', yedek: 'escalated', kimse_yok: 'unreached' }[karar];\nconst gorusme_kaydi = outcome ? {\n  seq: ctx.sira + 1,\n  person_name: ctx.kisi.tam_ad || ctx.kisi.ad,\n  role: ctx.kisi.rol,\n  outcome,\n  reason: neden,\n  call_result: g.arama_sonucu ?? null,\n  duration_secs: sure_sn,\n  summary: g.ozet || null,\n  conversation_id: ctx.gorusme_id ?? null,\n} : null;\n// Slack mesajı (\"bekle\" iken mesaj yok)\nconst alarmAdi = ctx.istek?.alarm?.ad ?? 'Alarm';\nconst kim = `*${ctx.kisi.tam_ad || ctx.kisi.ad}* (${ctx.kisi.rol})`;\nconst ozet = g.ozet ? `\\n> ${g.ozet}` : '';\nconst toplam = g.maliyet?.toplam;\nconst maliyet = typeof toplam === 'number' && toplam > 0 ? ` (💰 $${toplam.toFixed(3)})` : '';\nconst slack_metni = {\n  tamam: `✅ *${alarmAdi}* alarmını ${kim} üstlendi.${maliyet}${ozet}`,\n  yedek: `⚠️ ${kim}: ${neden}.${maliyet} Sıradaki aranıyor.${ozet}`,\n  kimse_yok: `🚨 <!channel> *${alarmAdi}*: arama sırasındaki kimseye ulaşılamadı! Son durum: ${kim} ${neden}.`,\n}[karar] ?? null;\nreturn [{ json: { ...ctx, karar, neden, aranan: `${ctx.kisi.ad} (${ctx.kisi.rol})`, sure_sn, gorusme_kaydi, slack_metni } }];\n"
       }
     },
     {
@@ -244,7 +241,7 @@
         -200
       ],
       "parameters": {
-        "jsCode": "// Sıradaki kişiyi ara: aynı alarm, yeni numara; agent'a öncekine neden ulaşılamadığını söyle.\nconst ctx = $input.first().json;\nconst sira = ctx.sira + 1;\nconst kisi = ctx.liste[sira];\nconst istek = JSON.parse(JSON.stringify(ctx.istek));\nistek.to_number = kisi.numara;\nconst dv = istek.conversation_initiation_client_data.dynamic_variables;\ndv.kullanici_adi = kisi.ad;\nconst not = `Not: ${ctx.kisi.ad} (${ctx.kisi.rol}) ${ctx.neden}; sizi ${kisi.rol} olarak arıyorum.`;\ndv.alarm_detayi = `${not} | ${String(dv.alarm_detayi).replace(/^Not: [^|]*\\| /, '')}`.slice(0, 1500);\nconst { karar, neden, aranan, sure_sn, gorusme_kaydi, conversation_id, baslangic, baslatma_hatasi, ...temiz } = ctx;\nreturn [{ json: { ...temiz, istek, sira, kisi } }];\n"
+        "jsCode": "// Sıradaki kişiyi ara: aynı alarm, yeni numara; SERA'ya öncekine neden ulaşılamadığını söylet.\nconst ctx = $input.first().json;\nconst sira = ctx.sira + 1;\nconst kisi = ctx.liste[sira];\nconst istek = JSON.parse(JSON.stringify(ctx.istek));\nistek.telefon = kisi.numara;\nistek.kisi_adi = kisi.ad;\nconst not = `${ctx.kisi.ad} (${ctx.kisi.rol}) ${ctx.neden}; sizi ${kisi.rol} olarak arıyorum.`;\nistek.alarm.detay = `${not} ${ctx.detay_ilk}`.slice(0, 900);\nconst { karar, neden, aranan, sure_sn, gorusme_kaydi, gorusme_id, baslangic, baslatma_hatasi, baslatma_nedeni, slack_metni, ...temiz } = ctx;\nreturn [{ json: { ...temiz, istek, sira, kisi } }];\n"
       }
     },
     {
@@ -430,7 +427,7 @@
         100
       ],
       "parameters": {
-        "jsCode": "// Aranacak kişinin bağlamı (ilk arama: Alarm kaydı'ndan, sonraki aramalar: Sıradakini ara'dan).\n// Bu düğüm hem ElevenLabs'e hem de \"Arama + bağlam\" birleştirmesine gider.\nconst j = $input.first().json;\nif (!j?.kisi || !Array.isArray(j.liste) || !j.istek) {\n  throw new Error('Arama sırası bulunamadı: Arama kararı düğümünün kodu güncel mi? (sadece AYAR bölümü değiştirilmeli)');\n}\nconst { conversation_id, baslangic, baslatma_hatasi, karar, neden, gorusme_kaydi, ...ctx } = j;\n// Slack mesajı (telefon numarası yazılmaz)\nconst dv = ctx.istek.conversation_initiation_client_data.dynamic_variables;\nconst detay = String(dv.alarm_detayi ?? '').replace(/^Not: [^|]*\\| /, '');\nconst kisiMetni = `📞 SERA arıyor: *${ctx.kisi.tam_ad || ctx.kisi.ad}* (${ctx.kisi.rol})`;\nconst slack_metni = ctx.sira === 0\n  ? `🔴 *${String(dv.onem_seviyesi || 'kritik').toLocaleUpperCase('tr')} alarm:* ${dv.alarm_adi}\\n> ${detay}\\n${kisiMetni}`\n  : kisiMetni;\nreturn [{ json: { ...ctx, slack_metni } }];\n"
+        "jsCode": "// Aranacak kişinin bağlamı (ilk arama: Alarm kaydı'ndan, sonraki aramalar: Sıradakini ara'dan).\n// Bu düğüm hem SERA'ya (arama) hem de Slack'e gider.\nconst j = $input.first().json;\nif (!j?.kisi || !Array.isArray(j.liste) || !j.istek) {\n  throw new Error('Arama sırası bulunamadı: Arama kararı düğümünün kodu güncel mi? (sadece AYAR bölümü değiştirilmeli)');\n}\nconst { gorusme_id, baslangic, baslatma_hatasi, baslatma_nedeni, karar, neden, gorusme_kaydi, slack_metni: _s, ...ctx } = j;\n// Slack mesajı (telefon numarası yazılmaz)\nconst al = ctx.istek.alarm;\nconst kisiMetni = `📞 SERA arıyor: *${ctx.kisi.tam_ad || ctx.kisi.ad}* (${ctx.kisi.rol})`;\nconst slack_metni = ctx.sira === 0\n  ? `🔴 *${String(al.onem || 'kritik').toLocaleUpperCase('tr')} alarm:* ${al.ad}\\n> ${ctx.detay_ilk}\\n${kisiMetni}`\n  : kisiMetni;\nreturn [{ json: { ...ctx, slack_metni } }];\n"
       }
     },
     {
@@ -589,17 +586,6 @@
         ]
       ]
     },
-    "ElevenLabs ile ara": {
-      "main": [
-        [
-          {
-            "node": "Arama durumu",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
     "Nöbetçiyi al (Purpleline)": {
       "main": [
         [
@@ -615,18 +601,7 @@
       "main": [
         [
           {
-            "node": "30 sn bekle",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "30 sn bekle": {
-      "main": [
-        [
-          {
-            "node": "Görüşme sonucunu al",
+            "node": "15 sn bekle",
             "type": "main",
             "index": 0
           }
@@ -659,7 +634,7 @@
       "main": [
         [
           {
-            "node": "30 sn bekle",
+            "node": "15 sn bekle",
             "type": "main",
             "index": 0
           }
@@ -750,7 +725,7 @@
             "index": 0
           },
           {
-            "node": "ElevenLabs ile ara",
+            "node": "SERA ile ara",
             "type": "main",
             "index": 0
           }
@@ -769,6 +744,28 @@
         [
           {
             "node": "Aranmadı (nedeni: atlananlar)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SERA ile ara": {
+      "main": [
+        [
+          {
+            "node": "Arama durumu",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "15 sn bekle": {
+      "main": [
+        [
+          {
+            "node": "Görüşme sonucunu al",
             "type": "main",
             "index": 0
           }
