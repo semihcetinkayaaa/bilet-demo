@@ -92,3 +92,19 @@ configs:
         - job_name: prometheus
           static_configs:
             - targets: ["localhost:9090"]
+
+        # SERA uygulama metrikleri (görüşmeler, karar, maliyet, bağlantılar). SERA'nın iç ağ takma adı: sera-ic
+        - job_name: sera
+          metrics_path: /metrics
+          static_configs:
+            - targets: ["sera-ic:8000"]
+              labels:
+                instance: sera
+
+        # Asterisk (SIP kanalı) res_prometheus: kanal / köprü sayıları, SIP kayıtları. Container adı sabit (rolling değil)
+        - job_name: asterisk
+          metrics_path: /metrics
+          static_configs:
+            - targets: ["asterisk-izdug5m9kbylgb5mbuigokxs:8088"]
+              labels:
+                instance: asterisk
