@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import Link from "next/link";
 import { Suspense } from "react";
+import { SeraWidget } from "@/components/sera-widget";
 import { UserMenu } from "@/components/user-menu";
 import { BRAND, CATEGORIES } from "@/lib/format";
 import "./globals.css";
@@ -52,6 +53,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <footer className="border-t border-black/10 dark:border-white/10 py-8 text-center text-sm text-muted">
           © {BRAND}. Bu bir demo projesidir; etkinlikler, mekanlar ve kişiler hayalidir.
         </footer>
+        <SeraWidget />
       </body>
     </html>
   );
